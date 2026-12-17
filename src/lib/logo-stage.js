@@ -1,0 +1,424 @@
+import {
+  AdditiveBlending,
+  BufferAttribute,
+  BufferGeometry,
+  Group,
+  PerspectiveCamera,
+  Points,
+  Scene,
+  ShaderMaterial,
+  Sphere,
+  Vector3,
+  WebGLRenderer,
+} from "three";
+
+const $ = (s, r = document) => r.querySelector(s);
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const sm = (t) => t * t * (3 - 2 * t);
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function pointInPoly(x, y, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0], yi = poly[i][1];
+    const xj = poly[j][0], yj = poly[j][1];
+    const intersect = ((yi > y) !== (yj > y)) && (x < ((xj - xi) * (y - yi)) / ((yj - yi) || 1e-9) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function distToPoly(px, py, poly) {
+  let minD2 = Infinity;
+  let bestU = 0;
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const l2 = dx * dx + dy * dy || 1e-9;
+    const t = clamp(((px - a[0]) * dx + (py - a[1]) * dy) / l2, 0, 1);
+    const qx = a[0] + t * dx, qy = a[1] + t * dy;
+    const d2 = (px - qx) * (px - qx) + (py - qy) * (py - qy);
+    if (d2 < minD2) {
+      minD2 = d2;
+      bestU = (i + t) / n;
+    }
+  }
+  return { dist: Math.sqrt(minD2), u: bestU };
+}
+
+function buildVevuildLogoData(small) {
+  const rng = mulberry32(20261212);
+  const surfTarget = small ? 28000 : 48000;
+  const edgeTarget = small ? 12000 : 22000;
+  const maxTotal = surfTarget + edgeTarget;
+
+  const pos = new Float32Array(maxTotal * 3);
+  const nrm = new Float32Array(maxTotal * 3);
+
+  const dat = new Float32Array(maxTotal * 3);
+
+  const aux = new Float32Array(maxTotal * 3);
+  let count = 0;
+
+  const addPt = (x, y, z, nx, ny, nz, kind, it, a0, a1, a2) => {
+    if (count >= maxTotal) return;
+    const i = count * 3;
+    pos[i] = x; pos[i + 1] = y; pos[i + 2] = z;
+    nrm[i] = nx; nrm[i + 1] = ny; nrm[i + 2] = nz;
+    dat[i] = kind; dat[i + 1] = it; dat[i + 2] = rng();
+    aux[i] = a0; aux[i + 1] = a1; aux[i + 2] = a2;
+    count++;
+  };
+
+  const OUTER = [
+    [-22.0,  12.6],
+    [ -8.8,  12.6],
+    [ -0.2,  -4.4],
+    [  9.2,  13.2],
+    [  5.4,  15.6],
+    [ 22.0,  22.0],
+    [ 20.4,   8.8],
+    [ 16.7,  11.0],
+    [ -0.2, -22.0]
+  ];
+
+  const GROOVE = [
+    [-16.4,   9.8],
+    [-11.0,   9.8],
+    [ -0.2,  -9.0],
+    [ 11.4,  13.4],
+    [ 17.8,  17.8],
+    [ 16.0,  11.6],
+    [ 14.8,  10.8],
+    [ -0.2, -16.0]
+  ];
+
+  let addedSurf = 0, tries = 0;
+  while (addedSurf < surfTarget && tries < surfTarget * 18) {
+    tries++;
+    const x = (rng() * 2 - 1) * 22.5;
+    const y = (rng() * 2 - 1) * 22.5;
+    if (!pointInPoly(x, y, OUTER)) continue;
+    if (pointInPoly(x, y, GROOVE)) continue;
+
+    const dOut = distToPoly(x, y, OUTER);
+    const dGrv = distToPoly(x, y, GROOVE);
+    const minDist = Math.min(dOut.dist, dGrv.dist);
+    const isOuterWall = dOut.dist <= dGrv.dist;
+    const isBevelCrest = minDist < 0.72;
+
+    const bevelZ = clamp(minDist * 1.15, 0.15, 2.4);
+    const zSign = rng() > 0.35 ? 1 : -1;
+    const z = zSign * (bevelZ + (rng() - 0.5) * 0.25);
+    const it = isBevelCrest ? 0.92 : (0.38 + clamp(minDist / 3.0) * 0.42);
+    const loopIdx = isOuterWall ? 0 : 1;
+    const uArc = isOuterWall ? dOut.u : dGrv.u;
+
+    addPt(x, y, z, 0, 0, zSign, isBevelCrest ? 1 : 0, it, loopIdx, uArc, bevelZ / 2.4);
+    addedSurf++;
+  }
+
+  const sampleEdgeLoop = (poly, ptsTotal, loopIdx, kindVal) => {
+    let totalLen = 0;
+    const segLens = poly.map((p, i) => {
+      const q = poly[(i + 1) % poly.length];
+      const l = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      totalLen += l;
+      return l;
+    });
+    let cum = 0;
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i], b = poly[(i + 1) % poly.length];
+      const segPts = Math.max(20, Math.round(ptsTotal * (segLens[i] / (totalLen || 1))));
+      for (let k = 0; k < segPts; k++) {
+        const t = k / segPts;
+        const u = (cum + t * segLens[i]) / (totalLen || 1);
+        const x = a[0] + (b[0] - a[0]) * t + (rng() - 0.5) * 0.22;
+        const y = a[1] + (b[1] - a[1]) * t + (rng() - 0.5) * 0.22;
+        const z = (rng() - 0.5) * 1.4;
+        const dx = b[0] - a[0], dy = b[1] - a[1];
+        const dl = Math.hypot(dx, dy) || 1;
+        addPt(x, y, z, dx / dl, dy / dl, 0, kindVal, 0.98, loopIdx, u, 1.0);
+      }
+      cum += segLens[i];
+    }
+  };
+
+  sampleEdgeLoop(OUTER, Math.floor(edgeTarget * 0.60), 0, 1);
+  sampleEdgeLoop(GROOVE, Math.floor(edgeTarget * 0.40), 1, 1);
+
+  return {
+    count,
+    pos: pos.subarray(0, count * 3),
+    nrm: nrm.subarray(0, count * 3),
+    dat: dat.subarray(0, count * 3),
+    aux: aux.subarray(0, count * 3)
+  };
+}
+
+export function mountLogoStage(targetCanvas) {
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const isSmallScreen = innerWidth < 760 || (innerWidth / Math.max(1, innerHeight)) < .85;
+  const canvas = targetCanvas || $('#svc-bg-canvas');
+  if (!canvas) return () => {};
+
+  const R3 = new WebGLRenderer({ canvas, alpha: true, antialias: false, powerPreference: 'high-performance' });
+  R3.setClearColor(0, 0);
+  const sc = new Scene();
+  const cam = new PerspectiveCamera(25, 1, 1, 500);
+
+  const data = buildVevuildLogoData(isSmallScreen);
+  const g = new BufferGeometry();
+  g.setAttribute('position', new BufferAttribute(data.pos, 3));
+  g.setAttribute('nrm', new BufferAttribute(data.nrm, 3));
+  g.setAttribute('dat', new BufferAttribute(data.dat, 3));
+  g.setAttribute('aux', new BufferAttribute(data.aux, 3));
+  g.boundingSphere = new Sphere(new Vector3(), 54);
+
+  const U = {
+    intro: { value: reducedMotion ? 1 : 0 },
+    time: { value: 1.5 },
+    px: { value: 1 },
+    camDist: { value: 96 },
+    scrollProg: { value: 0 },
+    scrollVel: { value: 0 },
+    pulseWave: { value: -1 },
+    pulseAmt: { value: 0 },
+    reduced: { value: reducedMotion ? 1 : 0 }
+  };
+
+  const m = new ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: AdditiveBlending,
+    uniforms: U,
+    vertexShader: `attribute vec3 nrm,dat,aux;
+    uniform float intro,time,px,camDist,scrollProg,scrollVel,pulseWave,pulseAmt,reduced;
+    varying vec4 vCol;
+    varying float vSoft;
+
+    void main(){
+      float kind=dat.x;
+      float it=dat.y;
+      float r=dat.z;
+      vec3 p=position;
+      vec3 n=normalize(nrm+vec3(.0001));
+
+      float introVis=1.;
+      if(intro<.999){
+        float tp=smoothstep(r*.20,r*.20+.80,intro);
+        p=mix(p*1.08,p,tp);
+        introVis=tp;
+      }
+
+      float shimmer=reduced>.5?1.:(1.+.045*sin(time*1.3+r*62.8));
+      float wave=reduced>.5?0.:sin(p.y*.16-time*1.9)*.22*(1.+clamp(abs(scrollVel)*.35,0.,.6));
+      p.z+=wave;
+      p+=n*(wave*.35);
+
+      float flow=0.;
+      if(reduced<.5){
+        float spd=.18+clamp(abs(scrollVel)*.18,0.,.32);
+        float targetU=fract(time*spd+aux.x*.5);
+        float du=min(abs(aux.y-targetU),1.-abs(aux.y-targetU));
+        flow=exp(-pow(du*11.,2.));
+      }
+
+      vec4 wPos=modelMatrix*vec4(p,1.);
+      vec4 mv=viewMatrix*wPos;
+      gl_Position=projectionMatrix*mv;
+
+      float depthFactor=clamp((camDist+18.-(-mv.z))/36.,0.,1.);
+      float backDim=mix(.38,1.,smoothstep(0.,.75,depthFactor));
+
+      vec3 CHROME=vec3(.86,.90,.95);
+      vec3 ORANGE=vec3(1.,.475,0.);
+      vec3 col=CHROME;
+      float alpha=1.;
+      float sz=1.;
+
+      if(kind<.5){
+        col=mix(CHROME,ORANGE,flow*.35);
+        alpha=it*backDim*shimmer*(.28+flow*.14);
+        sz=(.74+.28*r)*mix(.70,1.05,depthFactor)*(1.+flow*.16);
+      }else{
+        col=mix(vec3(1.,1.,1.),ORANGE,clamp(aux.x*.25+flow*.52,0.,1.));
+        alpha=it*backDim*shimmer*(.46+flow*.26);
+        sz=(.84+.30*r)*mix(.72,1.06,depthFactor)*(1.+flow*.26);
+      }
+
+      vCol=vec4(col,clamp(alpha*introVis,0.,1.));
+      vSoft=9.8;
+      gl_PointSize=px*sz*(62./max(22.,-mv.z));
+      if(vCol.a<.008)gl_Position=vec4(2.,2.,2.,1.);
+    }`,
+    fragmentShader: `varying vec4 vCol;varying float vSoft;void main(){
+      vec2 q=gl_PointCoord-.5;
+      float d2=dot(q,q);
+      if(d2>.25)discard;
+      float glow=exp(-d2*vSoft);
+      gl_FragColor=vec4(vCol.rgb,vCol.a*glow);
+    }`
+  });
+
+  const pts = new Points(g, m);
+  pts.frustumCulled = false;
+
+  const group = new Group();
+  group.add(pts);
+  sc.add(group);
+
+  let w = 1, h = 1;
+  let time = 0, last = performance.now();
+  let mx = 0, my = 0, tx = 0, ty = 0;
+  let lastSY = window.scrollY || 0, smoothVel = 0;
+  let rafId = null;
+  let disposed = false;
+
+  const size = () => {
+    w = canvas.clientWidth || window.innerWidth || 1;
+    h = canvas.clientHeight || window.innerHeight || 1;
+    const d = Math.min(window.devicePixelRatio || 1, 1.5);
+    R3.setPixelRatio(d);
+    R3.setSize(w, h, false);
+    U.px.value = d * Math.max(.78, Math.min(1.22, h / 900));
+    cam.aspect = w / h;
+  };
+  size();
+  let resizeObs = null;
+  if ('ResizeObserver' in window) {
+    resizeObs = new ResizeObserver(size);
+    resizeObs.observe(canvas);
+  } else {
+    addEventListener('resize', size);
+  }
+
+  const syncScrollProg = () => {
+    const sy = window.scrollY || 0;
+    smoothVel += clamp((sy - lastSY) * 0.04, -2, 2);
+    lastSY = sy;
+
+    const main = $('#main');
+    const maxScroll = main ? Math.max(1, main.offsetHeight - window.innerHeight) : 1;
+    U.scrollProg.value = clamp(sy / maxScroll);
+  };
+
+  addEventListener('scroll', syncScrollProg, { passive: true });
+  addEventListener('resize', syncScrollProg, { passive: true });
+  syncScrollProg();
+
+  const onPointerMove = (e) => {
+    if (e.pointerType === 'mouse') {
+      tx = e.clientX / Math.max(1, innerWidth) - .5;
+      ty = e.clientY / Math.max(1, innerHeight) - .5;
+    }
+  };
+  if (!reducedMotion) {
+    addEventListener('pointermove', onPointerMove, { passive: true });
+  }
+
+  const startLoop = () => {
+    if (disposed || rafId !== null || document.hidden) return;
+    last = performance.now();
+    rafId = requestAnimationFrame(frame);
+  };
+
+  const stopLoop = () => {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  };
+
+  const onVisibilityChange = () => {
+    if (document.hidden) stopLoop();
+    else if (!reducedMotion) startLoop();
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
+  function frame(now) {
+    rafId = null;
+    if (disposed || document.hidden) return;
+    const dt = Math.min(.05, (now - last) / 1000 || 0);
+    last = now;
+
+    time += dt;
+    mx += (tx - mx) * .035;
+    my += (ty - my) * .035;
+    smoothVel *= Math.exp(-dt * 4.5);
+
+    U.time.value = time;
+    U.intro.value = reducedMotion ? 1 : sm(clamp(time / 1.4));
+    U.scrollVel.value = smoothVel;
+
+    const p = U.scrollProg.value;
+    if (reducedMotion) {
+      pts.rotation.set(0.04, -0.08, 0);
+      group.rotation.set(0, 0, 0);
+      group.position.y = 0;
+    } else {
+      pts.rotation.y = Math.sin(time * 0.30 + p * 1.0) * 0.26;
+      pts.rotation.x = Math.cos(time * 0.24 + p * 0.5) * 0.14;
+      pts.rotation.z = Math.sin(time * 0.18) * 0.04;
+      group.rotation.x = my * .14;
+      group.rotation.y = mx * .18;
+      group.position.y = Math.sin(time * 0.75) * 1.1;
+    }
+
+    const asp = w / h;
+    const isPort = asp < .85;
+
+    const D = isPort ? 142 * Math.max(1, .56 / asp) : 114 * Math.max(1, 1.48 / asp);
+    U.camDist.value = D;
+    cam.position.set(0, 0, D);
+    cam.up.set(0, 1, 0);
+    cam.lookAt(0, 0, 0);
+    cam.setViewOffset(w, h, 0, -0.04 * h, w, h);
+    cam.updateProjectionMatrix();
+    R3.render(sc, cam);
+
+    if (!reducedMotion) {
+      rafId = requestAnimationFrame(frame);
+    }
+  }
+
+  const onContextLost = (e) => {
+    e.preventDefault();
+    stopLoop();
+  };
+  canvas.addEventListener('webglcontextlost', onContextLost);
+
+  if (reducedMotion) {
+    rafId = requestAnimationFrame(frame);
+  } else {
+    startLoop();
+  }
+
+  return () => {
+    disposed = true;
+    stopLoop();
+    if (resizeObs) resizeObs.disconnect();
+    else removeEventListener('resize', size);
+    removeEventListener('scroll', syncScrollProg);
+    removeEventListener('resize', syncScrollProg);
+    if (!reducedMotion) removeEventListener('pointermove', onPointerMove);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    canvas.removeEventListener('webglcontextlost', onContextLost);
+    sc.remove(group);
+    g.dispose();
+    m.dispose();
+    R3.dispose();
+  };
+}
