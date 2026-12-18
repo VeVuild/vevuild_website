@@ -6,19 +6,15 @@ export function shouldEnableWebGL() {
   if (navigator.connection?.saveData) {
     return false;
   }
-  const aspect = window.innerWidth / Math.max(1, window.innerHeight);
-  if (window.innerWidth < 768 || aspect < 0.85) {
-    return false;
-  }
   if (
   typeof navigator.hardwareConcurrency === "number" &&
-  navigator.hardwareConcurrency <= 2
+  navigator.hardwareConcurrency <= 1
   ) {
     return false;
   }
   if (
     typeof navigator.deviceMemory === "number" &&
-    navigator.deviceMemory <= 4
+    navigator.deviceMemory <= 2
   ) {
     return false;
   }
