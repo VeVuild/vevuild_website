@@ -1,4 +1,3 @@
-:::writing{variant="document" id="84672"}
 # VeVuild — Official Website
 
 **Building What's Next.**
@@ -471,4 +470,4 @@ Refer to the repository's [LICENSE](LICENSE) file for licensing information.
   <br/>
   Building What's Next.
 </p>
-:::
+
